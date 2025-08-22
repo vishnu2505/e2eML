@@ -1,0 +1,30 @@
+# Data processing
+pandas
+numpy
+
+# API and database interaction
+requests
+sqlalchemy
+psycopg2-binary
+
+# Data validation
+great-expectations
+
+# Machine learning
+scikit-learn
+xgboost
+
+# MLflow
+mlflow
+
+# Web application
+streamlit
+
+# Airflow dependencies
+apache-airflow
+apache-airflow-providers-postgres
+
+# Visualization
+matplotlib
+seaborn
+

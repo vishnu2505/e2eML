@@ -1,0 +1,154 @@
+services:
+  # PostgreSQL database
+  postgres:
+    image: postgres:15
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=ml_pipeline
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ml_network
+
+  # MLflow tracking server
+  mlflow:
+    build:
+      context: ./mlflow
+      dockerfile: Dockerfile
+    ports:
+      - "5000:5000"
+    environment:
+      - MLFLOW_TRACKING_URI=postgresql://postgres:postgres@postgres:5432/ml_pipeline
+      - MLFLOW_TRACKING_USERNAME=postgres
+      - MLFLOW_TRACKING_PASSWORD=postgres
+    command: >
+      bash -c "mlflow server 
+      --host 0.0.0.0 
+      --port 5000 
+      --backend-store-uri postgresql://postgres:postgres@postgres:5432/ml_pipeline 
+      --default-artifact-root /mlflow-artifacts 
+      --serve-artifacts"
+    volumes:
+      - mlflow_artifacts:/mlflow-artifacts
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - ml_network
+
+  # Airflow webserver
+  airflow-webserver:
+    build:
+      context: .
+      dockerfile: ./airflow/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://postgres:postgres@postgres:5432/ml_pipeline
+      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+      - AIRFLOW__CORE__FERNET_KEY=
+      - AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=true
+      - AIRFLOW__CORE__LOAD_EXAMPLES=false
+      - AIRFLOW__API__AUTH_BACKENDS=airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session
+      - POSTGRES_CONNECTION=postgresql://postgres:postgres@postgres:5432/ml_pipeline
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+      - API_BASE_URL=https://api.openweathermap.org/data/2.5/roadrisk?appid=fccbf215b5ee495ea2bc0b1e5abc4a15
+
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./data_ingestion:/opt/airflow/app/data_ingestion
+      - ./data_validation:/opt/airflow/app/data_validation
+      - ./model:/opt/airflow/app/model
+    ports:
+      - "8080:8080"
+    command: webserver
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    networks:
+      - ml_network
+
+  # Airflow scheduler
+  airflow-scheduler:
+    build:
+      context: .
+      dockerfile: ./airflow/Dockerfile
+    depends_on:
+      airflow-webserver:
+        condition: service_healthy
+    environment:
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://postgres:postgres@postgres:5432/ml_pipeline
+      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+      - AIRFLOW__CORE__FERNET_KEY=
+      - AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=true
+      - AIRFLOW__CORE__LOAD_EXAMPLES=false
+      - POSTGRES_CONNECTION=postgresql://postgres:postgres@postgres:5432/ml_pipeline
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+      - API_BASE_URL=https://api.openweathermap.org/data/2.5/roadrisk?appid=fccbf215b5ee495ea2bc0b1e5abc4a15
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./data_ingestion:/opt/airflow/app/data_ingestion
+      - ./data_validation:/opt/airflow/app/data_validation
+      - ./model:/opt/airflow/app/model
+    command: scheduler
+    networks:
+      - ml_network
+
+  # Streamlit application
+  streamlit:
+    build:
+      context: .
+      dockerfile: ./streamlit/Dockerfile
+    ports:
+      - "8501:8501"
+    environment:
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+      - MLFLOW_MODEL_ENDPOINT=http://mlflow:5000/invocations
+      - MLFLOW_TRACKING_USERNAME=postgres
+      - MLFLOW_TRACKING_PASSWORD=postgres
+    volumes:
+      - ./streamlit_app:/app
+    depends_on:
+      mlflow:
+        condition: service_started
+    networks:
+      - ml_network
+
+  airflow-init:
+    build:
+      context: .
+      dockerfile: ./airflow/Dockerfile
+    environment:
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://postgres:postgres@postgres:5432/ml_pipeline
+      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+      - AIRFLOW__CORE__FERNET_KEY=
+      - AIRFLOW__CORE__LOAD_EXAMPLES=false
+      - _AIRFLOW_DB_UPGRADE=true
+      - _AIRFLOW_WWW_USER_CREATE=true
+      - _AIRFLOW_WWW_USER_USERNAME=admin
+      - _AIRFLOW_WWW_USER_PASSWORD=admin
+    command: db init
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - ml_network
+
+volumes:
+  postgres_data:
+  mlflow_artifacts:
+
+networks:
+  ml_network:
+    driver: bridge
